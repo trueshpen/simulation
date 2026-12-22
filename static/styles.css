@@ -246,3 +246,86 @@ body {
     color: #bbb;
     font-style: normal;
 }
+
+.extinction-dialog {
+    width: min(390px, calc(100vw - 64px));
+    box-sizing: border-box;
+    padding: 34px 30px 22px;
+    border: 1px solid #dcc39a;
+    border-radius: 18px;
+    background: #fff8eb;
+    color: #59452c;
+    text-align: center;
+    box-shadow: 0 18px 80px #39280c40;
+}
+
+.extinction-dialog::backdrop {
+    background: rgb(58 43 21 / 12%);
+}
+
+.extinction-icon {
+    color: #bc8237;
+    font-size: 42px;
+    line-height: 1;
+    margin-bottom: 18px;
+}
+
+.extinction-eyebrow {
+    font-size: 10px;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    color: #9c7950;
+    margin: 0 0 12px;
+}
+
+.extinction-dialog h1 {
+    font-size: 25px;
+    line-height: 1.2;
+    font-weight: 650;
+    letter-spacing: -0.6px;
+    margin: 0 0 15px;
+}
+
+#extinctionDescription {
+    font-size: 13px;
+    line-height: 1.8;
+    color: #887153;
+}
+
+.extinction-time {
+    font-size: 12px;
+    margin: 20px 0;
+    color: #9c7950;
+    font-variant-numeric: tabular-nums;
+}
+
+.extinction-restart {
+    width: 100%;
+    padding: 12px 18px;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    color: #fffaf0;
+    background: #85613c;
+    border: 0;
+    border-radius: 9px;
+    cursor: pointer;
+}
+
+.extinction-restart:hover { background: #6e4c2b; }
+.extinction-restart:focus-visible { outline: 3px solid #d0a060; outline-offset: 4px; }
+button:disabled { cursor: wait; opacity: 0.6; }
+.restart-status { min-height: 16px; font-size: 11px; color: #9b633e; margin: 12px 0 0; }
+
+@media (max-width: 1180px) {
+    .main-layout { flex-wrap: wrap; justify-content: center; }
+    .lists-area { order: 2; grid-template-columns: repeat(3, minmax(150px, 1fr)); width: 100%; }
+    .right-column { flex: 1; min-width: 230px; max-width: 340px; }
+}
+
+@media (max-width: 640px) {
+    body { padding: 10px; }
+    .lists-area { grid-template-columns: 1fr; }
+    .right-column { max-width: none; width: 100%; }
+    .extinction-dialog { padding: 28px 22px 18px; }
+}

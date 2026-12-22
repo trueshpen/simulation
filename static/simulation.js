@@ -17,37 +17,136 @@ function riverCenterY(x) {
 }
 
 let state = { creatures: [], food: [], simulationTime: 0 };
+let lastLogTime = -1;
+let extinctionStartedAt = null;
+let animationFrame = null;
+let receivedAt = 0;
+let interpolationMs = 100;
+let motionFrom = new Map();
+const landscape = document.createElement('canvas');
+let restartPending = false;
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const DESERT_TRANSITION_MS = 24000;
+
 
 function resizeCanvas() {
-    // main-layout: [lists-area 460 (2×225 + 10 gap)] [canvas] [right 280] + gaps
-    const reservedW = 460 + 280 + 2 * 14 + 2 * 16 + 20;
-    const reservedH = 44 + 2 * 16 + 20;
-    const maxSize = Math.min(
-        window.innerWidth - reservedW,
-        window.innerHeight - reservedH,
-        MAP_SIZE
-    );
-    const size = Math.max(400, maxSize);
+    const narrow = window.innerWidth <= 1180;
+    const reservedW = narrow ? (window.innerWidth <= 640 ? 24 : 304) : 824;
+    const size = Math.floor(Math.max(180, Math.min(
+        window.innerWidth - reservedW, window.innerHeight - 100, MAP_SIZE
+    )));
     canvas.width = size;
     canvas.height = size;
-    const scale = size / MAP_SIZE;
-    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.setTransform(size / MAP_SIZE, 0, 0, size / MAP_SIZE, 0, 0);
+    landscape.width = size;
+    landscape.height = size;
+    const background = landscape.getContext('2d');
+    background.setTransform(size / MAP_SIZE, 0, 0, size / MAP_SIZE, 0, 0);
+    background.fillStyle = '#f3eee0';
+    background.fillRect(0, 0, MAP_SIZE, MAP_SIZE);
+    drawRiver(0, background);
 }
 
-function drawRiver() {
+function mixColor(start, end, amount) {
+    return `rgb(${start.map((v, i) => Math.round(v + (end[i] - v) * amount)).join(',')})`;
+}
+
+function drawRiver(dryness = 0, target = ctx) {
     const step = 4;
-    ctx.fillStyle = '#7ec8e8';  // light water blue
-    ctx.beginPath();
+    const width = RIVER_HALF_WIDTH * (1 - dryness) ** 1.4;
+    // The dry channel remains as a faint scar in the sand.
+    target.strokeStyle = `rgba(161, 118, 61, ${0.22 * dryness})`;
+    target.lineWidth = RIVER_HALF_WIDTH * 1.7;
+    target.beginPath();
     for (let x = 0; x <= MAP_SIZE; x += step) {
-        const y = riverCenterY(x) - RIVER_HALF_WIDTH;
-        if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        if (x === 0) target.moveTo(x, riverCenterY(x));
+        else target.lineTo(x, riverCenterY(x));
+    }
+    target.stroke();
+    if (width < 0.1) return;
+    target.fillStyle = mixColor([126, 200, 232], [205, 182, 127], dryness);
+    target.beginPath();
+    for (let x = 0; x <= MAP_SIZE; x += step) {
+        const y = riverCenterY(x) - width;
+        if (x === 0) target.moveTo(x, y); else target.lineTo(x, y);
     }
     for (let x = MAP_SIZE; x >= 0; x -= step) {
-        const y = riverCenterY(x) + RIVER_HALF_WIDTH;
-        ctx.lineTo(x, y);
+        target.lineTo(x, riverCenterY(x) + width);
     }
-    ctx.closePath();
-    ctx.fill();
+    target.closePath();
+    target.fill();
+}
+
+function renderPose(c, timestamp) {
+    const from = motionFrom.get(c.id);
+    if (!from || reducedMotion.matches || state.extinct) return c;
+    const amount = Math.max(0, Math.min(1, (timestamp - receivedAt) / interpolationMs));
+    const direction = c.direction || 0;
+    const fromDirection = from.direction || 0;
+    const turn = Math.atan2(Math.sin(direction - fromDirection), Math.cos(direction - fromDirection));
+    return {
+        x: from.x + (c.x - from.x) * amount,
+        y: from.y + (c.y - from.y) * amount,
+        direction: fromDirection + turn * amount,
+    };
+}
+
+function drawDesert(dryness, seconds) {
+    if (dryness <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = dryness;
+    // Quiet contours and wind trails keep the old map recognizable.
+    for (let i = 0; i < 12; i++) {
+        const y = 45 + i * 86;
+        ctx.strokeStyle = i % 2 ? '#e6c78c' : '#caa268';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.bezierCurveTo(280, y - 45, 640, y + 60, MAP_SIZE, y - 10);
+        ctx.stroke();
+    }
+    for (let i = 0; i < 6; i++) {
+        const radius = 18 + (i % 3) * 7;
+        const speed = 26 + i * 7;
+        const x = ((seconds * speed + i * 207) % (MAP_SIZE + 180)) - 90;
+        const baseline = 120 + i * 145;
+        const bounce = Math.abs(Math.sin(seconds * 2 + i)) * 7;
+        const y = baseline - bounce;
+        ctx.fillStyle = '#74532b20';
+        ctx.beginPath();
+        ctx.ellipse(x + 4, baseline + radius * 0.75, radius * 1.05, radius * 0.25, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(seconds * speed / radius);
+        ctx.strokeStyle = '#826038';
+        ctx.lineWidth = 1.3;
+        // Interwoven, irregular twigs form a round tumbleweed.
+        for (let ring = 0; ring < 4; ring++) {
+            ctx.beginPath();
+            for (let point = 0; point <= 36; point++) {
+                const angle = point * Math.PI / 18;
+                const r = radius * (0.52 + ring * 0.13 + 0.08 * Math.sin(angle * 7 + i + ring));
+                const px = Math.cos(angle) * r;
+                const py = Math.sin(angle) * r * (0.72 + ring * 0.07);
+                if (point === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+            }
+            ctx.stroke();
+        }
+        for (let twig = 0; twig < 11; twig++) {
+            const a = twig * 2.399;
+            const tx = Math.cos(a) * radius;
+            const ty = Math.sin(a) * radius;
+            ctx.beginPath();
+            ctx.moveTo(-tx * 0.65, -ty * 0.65);
+            ctx.lineTo(tx, ty);
+            ctx.moveTo(tx * 0.5, ty * 0.5);
+            ctx.lineTo(tx * 0.6 + Math.cos(a + 1) * radius * 0.35, ty * 0.6 + Math.sin(a + 1) * radius * 0.35);
+            ctx.stroke();
+        }
+        ctx.restore();
+    }
+    ctx.restore();
 }
 
 function speciesColor(c) {
@@ -57,35 +156,45 @@ function speciesColor(c) {
     return c.isOld ? '#5d4037' : '#a1887f';
 }
 
-function draw() {
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = '#f3eee0';  // dry grassland tan
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.restore();
-
-    drawRiver();
+function draw(timestamp = performance.now()) {
+    const elapsed = extinctionStartedAt === null ? 0 : Math.max(0, timestamp - extinctionStartedAt);
+    const progress = state.extinct ? (reducedMotion.matches ? 1 : Math.min(1, elapsed / DESERT_TRANSITION_MS)) : 0;
+    const dryness = progress * progress * (3 - 2 * progress);
+    if (!state.extinct) {
+        ctx.drawImage(landscape, 0, 0, MAP_SIZE, MAP_SIZE);
+    } else {
+        ctx.fillStyle = mixColor([243, 238, 224], [225, 192, 132], dryness);
+        ctx.fillRect(0, 0, MAP_SIZE, MAP_SIZE);
+        drawRiver(dryness);
+    }
 
     ctx.strokeStyle = '#333';
     ctx.lineWidth = 2;
     ctx.strokeRect(0, 0, MAP_SIZE, MAP_SIZE);
 
     // Food (grass) — green
-    ctx.fillStyle = '#4caf50';
+    ctx.save();
+    ctx.globalAlpha = 1 - dryness;
+    ctx.fillStyle = mixColor([76, 175, 80], [174, 139, 71], dryness);
+    ctx.beginPath();
     for (const f of state.food) {
-        ctx.beginPath();
+        ctx.moveTo(f.x + 3, f.y);
         ctx.arc(f.x, f.y, 3, 0, Math.PI * 2);
-        ctx.fill();
     }
+    ctx.fill();
+
+    ctx.restore();
+    drawDesert(dryness, reducedMotion.matches ? 0 : elapsed / 1000);
 
     for (const c of state.creatures) {
+        const pose = renderPose(c, timestamp);
         if (c.vision > 0) {
             const half = c.visionAngle || DEFAULT_VISION_HALF_CONE;
             ctx.fillStyle = 'rgba(120, 120, 120, 0.1)';
             ctx.beginPath();
-            ctx.moveTo(c.x, c.y);
-            const d = c.direction || 0;
-            ctx.arc(c.x, c.y, c.vision, d - half, d + half);
+            ctx.moveTo(pose.x, pose.y);
+            const d = pose.direction || 0;
+            ctx.arc(pose.x, pose.y, c.vision, d - half, d + half);
             ctx.closePath();
             ctx.fill();
         }
@@ -93,7 +202,7 @@ function draw() {
         ctx.fillStyle = speciesColor(c);
         const radius = c.isAdult ? CREATURE_SIZE : CREATURE_SIZE * 0.7;
         ctx.beginPath();
-        ctx.arc(c.x, c.y, radius, 0, Math.PI * 2);
+        ctx.arc(pose.x, pose.y, radius, 0, Math.PI * 2);
         ctx.fill();
     }
 }
@@ -128,6 +237,7 @@ const crocListBody = () => document.getElementById('croc-list-body');
 
 const LIST_RENDER_INTERVAL_MS = 500;
 let lastListRender = 0;
+const listRows = { herb: new Map(), carn: new Map(), croc: new Map() };
 
 function creatureRowHTML(c) {
     const color = speciesColor(c);
@@ -139,12 +249,10 @@ function creatureRowHTML(c) {
     } else {
         visCell = '<span class="vis-dim">—</span>';
     }
-    return '<tr>'
-        + `<td class="col-id">${c.id ?? ''}</td>`
+    return `<td class="col-id">${c.id ?? ''}</td>`
         + `<td class="col-species"><span class="creature-dot ${dotClass}" style="background:${color}"></span></td>`
         + `<td>${c.speed.toFixed(2)}</td>`
-        + `<td>${visCell}</td>`
-        + '</tr>';
+        + `<td>${visCell}</td>`;
 }
 
 function renderCreatureList() {
@@ -155,14 +263,25 @@ function renderCreatureList() {
     const sorted = state.creatures.slice().sort((a, b) => (a.id || 0) - (b.id || 0));
     const buckets = { herb: [], carn: [], croc: [] };
     for (const c of sorted) {
-        const html = creatureRowHTML(c);
-        if (c.species === 'carn') buckets.carn.push(html);
-        else if (c.species === 'croc') buckets.croc.push(html);
-        else buckets.herb.push(html);
+        buckets[c.species === 'carn' ? 'carn' : c.species === 'croc' ? 'croc' : 'herb'].push(c);
     }
-    herb.innerHTML = buckets.herb.join('');
-    carn.innerHTML = buckets.carn.join('');
-    croc.innerHTML = buckets.croc.join('');
+    for (const [species, body] of Object.entries({ herb, carn, croc })) {
+        const cache = listRows[species];
+        const living = new Set(buckets[species].map(c => c.id));
+        for (const [id, entry] of cache) {
+            if (!living.has(id)) { body.removeChild(entry.row); cache.delete(id); }
+        }
+        buckets[species].forEach((c, index) => {
+            let entry = cache.get(c.id);
+            if (!entry) {
+                entry = { row: document.createElement('tr'), html: null };
+                cache.set(c.id, entry);
+            }
+            const html = creatureRowHTML(c);
+            if (entry.html !== html) { entry.row.innerHTML = html; entry.html = html; }
+            if (body.children[index] !== entry.row) body.insertBefore(entry.row, body.children[index] || null);
+        });
+    }
 }
 
 function appendLogs(events) {
@@ -175,7 +294,7 @@ function appendLogs(events) {
     const frag = document.createDocumentFragment();
     for (let i = events.length - 1; i >= 0; i--) {
         const e = events[i];
-        if (e.type !== 'stat') continue;
+        if (e.type !== 'stat' || e.t <= lastLogTime) continue;
         const tr = document.createElement('tr');
         tr.className = 'log-stat';
         const ts = Math.floor(e.t).toString() + 's';
@@ -195,6 +314,9 @@ function appendLogs(events) {
     const wasScrolled = scroller ? scroller.scrollTop > 4 : false;
 
     list.insertBefore(frag, list.firstChild);
+    for (const e of events) {
+        if (e.type === 'stat') lastLogTime = Math.max(lastLogTime, e.t);
+    }
     while (list.children.length > MAX_LOG_ENTRIES) {
         list.removeChild(list.lastChild);
     }
@@ -208,32 +330,110 @@ function appendLogs(events) {
     }
 }
 
+function setRestartPending(pending, message = '') {
+    restartPending = pending;
+    document.getElementById('restartButton').disabled = pending;
+    document.getElementById('extinctionRestartButton').disabled = pending;
+    document.getElementById('restartStatus').textContent = message;
+}
+
+function requestRestart() {
+    if (restartPending) return;
+    if (!socket.connected) {
+        setRestartPending(false, 'Nen\u00ed spojen\u00ed se serverem. Zkuste to po obnoven\u00ed spojen\u00ed.');
+        return;
+    }
+    setRestartPending(true, 'Zakl\u00e1d\u00e1m nov\u00fd sv\u011bt...');
+    socket.emit('init_simulation');
+}
+
+function scheduleDraw() {
+    if (animationFrame === null && !document.hidden) animationFrame = requestAnimationFrame(animate);
+}
+
+function animate(timestamp) {
+    animationFrame = null;
+    if (document.hidden) return;
+    draw(timestamp);
+    if (!reducedMotion.matches && (state.extinct || timestamp < receivedAt + interpolationMs)) scheduleDraw();
+}
+
+function syncExtinction() {
+    const dialog = document.getElementById('extinctionDialog');
+    if (state.extinct) {
+        if (extinctionStartedAt === null) {
+            extinctionStartedAt = performance.now();
+            const seconds = Math.floor(state.simulationTime || 0);
+            document.getElementById('extinctionTime').textContent = `D\u00e9lka \u017eivota sv\u011bta: ${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+            if (!dialog.open) dialog.showModal();
+            scheduleDraw();
+        }
+    } else {
+        extinctionStartedAt = null;
+        if (dialog.open) dialog.close();
+    }
+}
+
 socket.on('simulation_state', function (data) {
+    const now = performance.now();
+    const restarted = state.simulationId !== data.simulationId;
+    if (restarted) {
+        for (const el of [logList(), herbListBody(), carnListBody(), crocListBody()]) {
+            if (el) el.innerHTML = '';
+        }
+        lastLogTime = -1;
+        lastListRender = 0;
+        for (const cache of Object.values(listRows)) cache.clear();
+        extinctionStartedAt = null;
+        setRestartPending(false);
+    }
+    const ended = !state.extinct && data.extinct;
+    const poses = new Map();
+    if (!restarted && !data.extinct && !document.hidden) {
+        for (const c of state.creatures) poses.set(c.id, renderPose(c, now));
+    }
+    const stepMs = (data.simulationTime - state.simulationTime) * 1000;
+    interpolationMs = Math.max(50, Math.min(300, stepMs || 100));
+    motionFrom = poses;
+    receivedAt = now;
     state = data;
-    draw();
-    updateStats();
+    syncExtinction();
+    scheduleDraw();
     if (data.events && data.events.length) appendLogs(data.events);
 
-    const now = performance.now();
-    if (now - lastListRender > LIST_RENDER_INTERVAL_MS) {
+    if (restarted || ended || (!document.hidden && now - lastListRender >= LIST_RENDER_INTERVAL_MS)) {
         lastListRender = now;
+        updateStats();
         renderCreatureList();
     }
 });
 
-socket.on('connect', () => console.log('Connected'));
-socket.on('disconnect', () => console.log('Disconnected'));
-socket.on('connect_error', (err) => console.error('Connection error:', err));
+socket.on('connect', () => {
+    setRestartPending(false);
+});
+socket.on('disconnect', () => {
+    setRestartPending(false, 'Spojen\u00ed se serverem bylo p\u0159eru\u0161eno.');
+});
+socket.on('connect_error', (err) => {
+    setRestartPending(false, 'Server nen\u00ed dostupn\u00fd. \u010cek\u00e1m na obnoven\u00ed spojen\u00ed.');
+    console.error('Connection error:', err);
+});
 
 window.addEventListener('load', () => {
     resizeCanvas();
+    draw();
     window.addEventListener('resize', () => { resizeCanvas(); draw(); });
-
-    const restartBtn = document.getElementById('restartButton');
-    restartBtn.addEventListener('click', () => {
-        for (const el of [logList(), herbListBody(), carnListBody(), crocListBody()]) {
-            if (el) el.innerHTML = '';
+    document.getElementById('restartButton').addEventListener('click', requestRestart);
+    document.getElementById('extinctionRestartButton').addEventListener('click', requestRestart);
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+            if (animationFrame !== null) cancelAnimationFrame(animationFrame);
+            animationFrame = null;
+        } else {
+            motionFrom.clear();
+            updateStats();
+            renderCreatureList();
+            scheduleDraw();
         }
-        socket.emit('init_simulation');
     });
 });

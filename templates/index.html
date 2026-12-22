@@ -94,6 +94,15 @@
             </div>
         </div>
     </div>
+    <dialog id="extinctionDialog" class="extinction-dialog" aria-labelledby="extinctionTitle" aria-describedby="extinctionDescription">
+        <div class="extinction-icon" aria-hidden="true">&#9728;</div>
+        <p class="extinction-eyebrow">Konec jednoho světa</p>
+        <h1 id="extinctionTitle">Všichni tvorové vyhynuli.</h1>
+        <p id="extinctionDescription">Krajina utichla. Čas i historie se zastavily.<br>Nový svět může začít znovu.</p>
+        <p id="extinctionTime" class="extinction-time"></p>
+        <button id="extinctionRestartButton" class="extinction-restart" type="button">↻ Založit nový svět</button>
+        <p id="restartStatus" class="restart-status" role="status" aria-live="polite"></p>
+    </dialog>
     <script src="{{ url_for('static', filename='simulation.js') }}?v={{ asset_version('simulation.js') }}"></script>
 </body>
 </html>
