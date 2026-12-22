@@ -134,6 +134,7 @@ foods = []
 simulation_running = False
 TICK_SECONDS = 0.1
 SNAPSHOT_INTERVAL_TICKS = 2  # 5 Hz transport; the model remains at 10 Hz.
+MAX_FAILED_TICKS = 50  # 5 s of consecutive errors: the world is beyond repair.
 _simulation_tick = 0
 _simulation_id = 0
 _next_creature_id = 0
@@ -904,11 +905,23 @@ def broadcast_state():
 
 def update_simulation():
     logger.info('Simulation thread started')
+    failures = 0
     while True:
         started = time.monotonic()
         with _state_lock:
             if simulation_running:
-                step_simulation()
+                # This is the only simulation thread: an error must not end it,
+                # or the world would stay frozen until the process restarts.
+                try:
+                    if failures and failures % MAX_FAILED_TICKS == 0:
+                        logger.error('%d ticks in a row failed, starting a new world', failures)
+                        initialize_simulation()
+                    step_simulation()
+                    failures = 0
+                except Exception:
+                    failures += 1
+                    if failures % MAX_FAILED_TICKS == 1:
+                        logger.exception('Error in simulation tick %d', _simulation_tick)
                 # Rendering interpolates between snapshots; ecology still runs
                 # every 0.1 s. Terminal states must reach clients immediately.
                 if _simulation_tick % SNAPSHOT_INTERVAL_TICKS == 0 or simulation_extinct:

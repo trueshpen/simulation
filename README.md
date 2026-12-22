@@ -216,7 +216,7 @@ Energy accounting remains bounded:
 
 The only external energy input is plant growth after the initial population.
 There is no automatic animal reseeding, protected population floor, automatic
-restart, or immunity for the last survivors. Extinction remains possible in a
+restart after extinction, or immunity for the last survivors. Extinction remains possible in a
 stochastic closed ecosystem; benchmark results describe particular seeds and
 simulation durations rather than an indefinite guarantee.
 
@@ -247,6 +247,10 @@ One lock serializes ticks, restarts, snapshots and broadcasts. Connecting never
 resets the world or consumes other clients' history. The client uses a world ID
 to reset after shared restarts and deduplicates reconnect history. Both sides
 retain the latest 150 history rows.
+
+An error inside a tick is logged and the loop carries on with the next tick. If
+50 ticks in a row fail (5 seconds), the server starts a new world, because the
+old one cannot recover. Repeated errors are logged once per 50 failed ticks.
 
 Food and creature searches use spatial indexes. Creature cells are updated after
 movement and predation; equivalence tests compare indexed and full-list searches

@@ -331,6 +331,46 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(sim._simulation_tick % 2, 1)
         broadcast.assert_called_once()
 
+    def test_failed_tick_does_not_end_the_simulation_loop(self):
+        self.creature()
+        sim.simulation_running = True
+        start_tick = sim._simulation_tick
+        world = sim._simulation_id
+        spawn_food = sim.spawn_food
+        with patch.object(sim.socketio, 'sleep', side_effect=[None, None, InterruptedError]), \
+             patch.object(sim, 'broadcast_state'), \
+             patch.object(sim, 'spawn_food', side_effect=[RuntimeError('boom')] + [spawn_food] * 10), \
+             self.assertLogs(sim.logger, 'ERROR') as logs:
+            with self.assertRaises(InterruptedError):
+                sim.update_simulation()
+        self.assertEqual(sim._simulation_tick, start_tick + 3)
+        self.assertEqual(sim._simulation_id, world)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn('boom', logs.output[0])
+
+    def test_world_that_keeps_failing_is_replaced_without_flooding_the_log(self):
+        self.creature()
+        sim.simulation_running = True
+        world = sim._simulation_id
+        step = sim.step_simulation
+
+        def broken_world_only():
+            if sim._simulation_id == world:
+                raise RuntimeError('boom')
+            step()
+
+        ticks = sim.MAX_FAILED_TICKS + 2
+        with patch.object(sim.socketio, 'sleep', side_effect=[None] * (ticks - 1) + [InterruptedError]), \
+             patch.object(sim, 'broadcast_state'), \
+             patch.object(sim, 'step_simulation', side_effect=broken_world_only), \
+             self.assertLogs(sim.logger, 'ERROR') as logs:
+            with self.assertRaises(InterruptedError):
+                sim.update_simulation()
+        self.assertEqual(sim._simulation_id, world + 1)
+        self.assertEqual(sim._simulation_tick, 2)
+        self.assertTrue(sim.simulation_running)
+        self.assertEqual(len(logs.output), 2)
+
 
 class ConnectionTests(unittest.TestCase):
     def setUp(self):
