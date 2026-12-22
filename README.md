@@ -129,6 +129,7 @@ causes of death, total extinction, and loss of herbivore breeding capacity.
 
 `--workers` defaults to 1; `--progress` writes intermediate samples to stderr.
 Python tests use the standard library; client tests use Node's built-in runner.
+GitHub runs both on every pull request and on every push to `main` (`.github/workflows/tests.yml`).
 The original herbivore-only validation is historical evidence in
 [docs/balance-results.json](docs/balance-results.json), not evidence for the new
 coexistence model.
