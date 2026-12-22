@@ -1,0 +1,65 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+
+  deploy:
+    needs: tests
+    runs-on: ubuntu-latest
+    concurrency: deploy
+    steps:
+      - uses: actions/checkout@v7
+
+      # If main has moved on since this commit was tested, the newer run deploys it
+      # once its own tests have passed.
+      - name: Check that main is still the tested commit
+        id: main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          newest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$newest" = "$GITHUB_SHA" ]; then echo 'tested=true' >> "$GITHUB_OUTPUT"
+          else echo "::notice::main is now $newest, leaving the deployment to its own run"; fi
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SERVER_HOST: ${{ secrets.SERVER3_HOST }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          echo 'true-server3 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKl5m55bGdRn3NSVEyo+2mS1XKpbgm6TDaBxuDlRGwji' > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host true-server3
+            HostName $SERVER_HOST
+            User ubuntu
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            HostKeyAlias true-server3
+            StrictHostKeyChecking yes
+            BatchMode yes
+            ConnectTimeout 30
+            ServerAliveInterval 30
+          EOF
+
+      # The key is restricted on the server and can only upload these files and activate them.
+      # "activate" restarts the service only when the files differ (a restart discards the
+      # in-memory world) and puts the previous files back if the service does not answer.
+      - name: Deploy
+        if: steps.main.outputs.tested == 'true'
+        run: |
+          rsync -rtz --delete server.py wsgi.py requirements.txt static templates true-server3:/home/ubuntu/deploy-upload/simulation/
+          ssh true-server3 "activate $GITHUB_SHA"
+
+      - name: Check the public page
+        if: steps.main.outputs.tested == 'true'
+        run: curl --fail --silent --show-error --retry 5 --retry-delay 3 --retry-all-errors -o /dev/null https://simulation.trueshpen.com/

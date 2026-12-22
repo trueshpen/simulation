@@ -129,7 +129,7 @@ causes of death, total extinction, and loss of herbivore breeding capacity.
 
 `--workers` defaults to 1; `--progress` writes intermediate samples to stderr.
 Python tests use the standard library; client tests use Node's built-in runner.
-GitHub runs both on every pull request and on every push to `main` (`.github/workflows/tests.yml`).
+GitHub runs both on every pull request (`.github/workflows/tests.yml`) and again before every deployment.
 The original herbivore-only validation is historical evidence in
 [docs/balance-results.json](docs/balance-results.json), not evidence for the new
 coexistence model.
@@ -269,8 +269,11 @@ and reload the browser to use the new model and extinction UI.
 
 ## Deployment
 
-There is no automatic deployment from this repo. `wsgi.py` is the entry point for
-running the simulation as a service behind a reverse proxy.
+A push to `main` is deployed automatically once the tests pass
+(`.github/workflows/deploy.yml`). `wsgi.py` is the entry point for running the
+simulation as a service behind a reverse proxy. The service restarts only when the
+files below changed, and the previous files come back if it does not answer. The
+rest of this section describes a deployment by hand.
 
 Deploy `server.py`, `wsgi.py`, `requirements.txt`, `templates/` and `static/`
 together, retaining the existing virtual environment, then restart the service.
