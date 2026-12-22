@@ -140,6 +140,8 @@ _simulation_id = 0
 _next_creature_id = 0
 _state_lock = threading.RLock()
 _simulation_task = None
+RESTART_COOLDOWN = 60  # seconds between visitors' restarts of a living world
+_last_restart = None
 _deaths = Counter()
 _births = Counter()
 _lineage_births = Counter()
@@ -984,27 +986,20 @@ def handle_connect():
 
 @socketio.on('init_simulation')
 def handle_init():
-    global simulation_running
-    logger.info('Re-initializing simulation')
+    """Restart the shared world. Any visitor may ask, so one limit covers all."""
+    global simulation_running, _last_restart
     with _state_lock:
+        now = time.monotonic()
+        wait = 0 if _last_restart is None else _last_restart + RESTART_COOLDOWN - now
+        # Nobody loses anything when an extinct world is replaced.
+        if wait > 0 and not simulation_extinct:
+            socketio.emit('restart_refused', {'retryAfter': math.ceil(wait)}, to=request.sid)
+            return
+        logger.info('Re-initializing simulation')
         initialize_simulation()
+        _last_restart = now
         simulation_running = True
         broadcast_state()
-
-
-@socketio.on('start_simulation')
-def handle_start():
-    global simulation_running
-    with _state_lock:
-        if not simulation_extinct:
-            simulation_running = True
-
-
-@socketio.on('stop_simulation')
-def handle_stop():
-    global simulation_running
-    with _state_lock:
-        simulation_running = False
 
 
 if __name__ == '__main__':

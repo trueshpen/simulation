@@ -25,6 +25,7 @@ let interpolationMs = 100;
 let motionFrom = new Map();
 const landscape = document.createElement('canvas');
 let restartPending = false;
+let restartCountdown = null;
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const DESERT_TRANSITION_MS = 24000;
 
@@ -330,8 +331,17 @@ function appendLogs(events) {
     }
 }
 
+function showRestartCountdown(seconds) {
+    clearTimeout(restartCountdown);
+    const button = document.getElementById('restartButton');
+    button.disabled = seconds > 0;
+    button.textContent = seconds > 0 ? `\u21bb Restart za ${seconds} s` : '\u21bb Restart';
+    if (seconds > 0) restartCountdown = setTimeout(showRestartCountdown, 1000, seconds - 1);
+}
+
 function setRestartPending(pending, message = '') {
     restartPending = pending;
+    showRestartCountdown(0);
     document.getElementById('restartButton').disabled = pending;
     document.getElementById('extinctionRestartButton').disabled = pending;
     document.getElementById('restartStatus').textContent = message;
@@ -406,6 +416,12 @@ socket.on('simulation_state', function (data) {
         updateStats();
         renderCreatureList();
     }
+});
+
+// Somebody restarted the shared world a moment ago; the server limits how often.
+socket.on('restart_refused', ({ retryAfter }) => {
+    setRestartPending(false);
+    showRestartCountdown(retryAfter);
 });
 
 socket.on('connect', () => {

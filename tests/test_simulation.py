@@ -376,6 +376,7 @@ class ConnectionTests(unittest.TestCase):
     def setUp(self):
         sim._simulation_id = 0
         sim._simulation_task = None
+        sim._last_restart = None
         sim.simulation_running = False
         self.background = patch.object(sim.socketio, 'start_background_task', return_value=object())
         self.background_mock = self.background.start()
@@ -413,21 +414,54 @@ class ConnectionTests(unittest.TestCase):
         self.assertEqual(sim._events, [])
 
     def test_connect_keeps_paused_world_paused(self):
-        a = self.connect()
-        a.emit('stop_simulation')
+        self.connect()
+        sim.simulation_running = False
         self.connect()
         self.assertFalse(sim.simulation_running)
-        a.emit('start_simulation')
-        self.assertTrue(sim.simulation_running)
 
-    def test_reconnect_and_start_do_not_revive_extinct_world(self):
+    def test_visitors_cannot_stop_or_start_the_world(self):
+        a = self.connect()
+        a.emit('stop_simulation')
+        self.assertTrue(sim.simulation_running)
+        sim.simulation_running = False
+        a.emit('start_simulation')
+        self.assertFalse(sim.simulation_running)
+
+    def test_restart_limit_is_shared_by_all_visitors(self):
+        a, b = self.connect(), self.connect()
+        with patch.object(sim.time, 'monotonic', return_value=1000.0) as clock:
+            a.emit('init_simulation')
+            world = sim._simulation_id
+            a.get_received()
+            b.get_received()
+            clock.return_value = 1000.5
+            b.emit('init_simulation')
+            self.assertEqual(sim._simulation_id, world)
+            self.assertEqual(a.get_received(), [])
+            refusal, = b.get_received()
+            self.assertEqual(refusal['name'], 'restart_refused')
+            self.assertEqual(refusal['args'], [{'retryAfter': sim.RESTART_COOLDOWN}])
+            clock.return_value = 1000.0 + sim.RESTART_COOLDOWN
+            b.emit('init_simulation')
+            self.assertEqual(sim._simulation_id, world + 1)
+
+    def test_extinct_world_can_be_restarted_despite_the_limit(self):
+        a = self.connect()
+        a.emit('init_simulation')
+        world = sim._simulation_id
+        sim.creatures = []
+        sim.step_simulation()
+        a.emit('init_simulation')
+        self.assertEqual(sim._simulation_id, world + 1)
+        self.assertFalse(sim.simulation_extinct)
+
+    def test_reconnect_does_not_revive_extinct_world(self):
         a = self.connect()
         sim.creatures = []
         sim.step_simulation()
         end_time = sim.sim_elapsed()
         b = self.connect()
         self.assertTrue(b.get_received()[0]['args'][0]['extinct'])
-        a.emit('start_simulation')
         self.assertFalse(sim.simulation_running)
         self.assertEqual(sim.sim_elapsed(), end_time)
         a.emit('init_simulation')

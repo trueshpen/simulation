@@ -9,6 +9,7 @@ function client(reduceMotion = false) {
     const elements = new Map();
     const windowEvents = {};
     const frames = new Map();
+    const timers = new Map();
     const documentEvents = {};
     const arcs = [];
     let now = 10;
@@ -66,6 +67,8 @@ function client(reduceMotion = false) {
         requestAnimationFrame: (fn) => { const id = nextFrame++; frames.set(id, fn); return id; },
         cancelAnimationFrame: (id) => frames.delete(id),
         performance: { now: () => now },
+        setTimeout: (fn, delay, ...args) => { const id = nextFrame++; timers.set(id, () => fn(...args)); return id; },
+        clearTimeout: (id) => timers.delete(id),
         console,
     });
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../static/simulation.js'), 'utf8'), context);
@@ -73,6 +76,11 @@ function client(reduceMotion = false) {
     return {
         receive: handlers.simulation_state, elements, log, frames, emitted, handlers, connection, arcs,
         time(value) { now = value; },
+        second() {
+            const callbacks = [...timers.values()];
+            timers.clear();
+            for (const callback of callbacks) callback();
+        },
         visible(value) { context.document.hidden = !value; documentEvents.visibilitychange(); },
         frame(timestamp) {
             const callbacks = [...frames.values()];
@@ -176,6 +184,40 @@ test('disconnected restart stays available without issuing a request', () => {
     assert.equal(ui.emitted.length, 0);
     assert.equal(ui.elements.get('extinctionRestartButton').disabled, false);
     assert.notEqual(ui.elements.get('restartStatus').textContent, '');
+});
+
+test('refused restart counts down on the button and becomes available again', () => {
+    const ui = client();
+    ui.receive(snapshot(1, [0]));
+    const button = ui.elements.get('restartButton');
+    button.events.click();
+    ui.handlers.restart_refused({ retryAfter: 2 });
+    assert.equal(button.disabled, true);
+    assert.match(button.textContent, /za 2 s/);
+    ui.receive(snapshot(1, [1]));
+    assert.equal(button.disabled, true);
+    ui.second();
+    assert.match(button.textContent, /za 1 s/);
+    ui.second();
+    assert.equal(button.disabled, false);
+    assert.equal(button.textContent, '\u21bb Restart');
+    button.events.click();
+    assert.equal(ui.emitted.length, 2);
+});
+
+test('extinction during the countdown can be restarted from the dialog', () => {
+    const ui = client();
+    ui.receive(snapshot(1, [0]));
+    ui.elements.get('restartButton').events.click();
+    ui.handlers.restart_refused({ retryAfter: 30 });
+    ui.receive(extinction());
+    const button = ui.elements.get('extinctionRestartButton');
+    assert.equal(button.disabled, false);
+    button.events.click();
+    assert.equal(ui.emitted.length, 2);
+    ui.receive(snapshot(2, [0]));
+    assert.equal(ui.elements.get('restartButton').disabled, false);
+    assert.equal(ui.elements.get('restartButton').textContent, '\u21bb Restart');
 });
 
 test('movement interpolates between packets and settles without further packets', () => {

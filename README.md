@@ -224,8 +224,13 @@ simulation durations rather than an indefinite guarantee.
 
 The server marks the world extinct on the tick when its last creature dies,
 writes one final history row, and stops time, food growth, simulation updates
-and subsequent log rows. Reconnecting or sending a start request cannot revive
-that world; an explicit restart creates a new one.
+and subsequent log rows. Reconnecting cannot revive that world; an explicit
+restart creates a new one.
+
+Any visitor may restart the shared world, but only once per 60 seconds for all
+visitors together (`RESTART_COOLDOWN`). An earlier request is refused and the
+Restart button counts down the remaining seconds. An extinct world can always be
+restarted. Visitors cannot pause or resume the world.
 
 The browser displays a native modal dialog with the elapsed lifetime and a restart
 button. Independently of the frozen model, the canvas turns to sand over 24
@@ -326,8 +331,8 @@ restart or disconnect: 9,043 snapshots covered 904.2 simulated seconds, from
 186 / 37 / 41. The maximum gap between updates was 159.41 ms. Raw records:
 [production observation](docs/live-observation-20261114.jsonl).
 The optimization was deployed only after this observation completed; it changes
-rendering/serialization, not ecology. Current validation: 40 Python tests and
-10 client tests pass, including immediate extinction broadcasts and world-ID
+rendering/serialization, not ecology. Current validation: 45 Python tests and
+12 client tests pass, including immediate extinction broadcasts and world-ID
 uniqueness across server processes.
 
 After deployment, a separate 60-second observation confirmed 5.02 updates/s,
