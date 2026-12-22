@@ -1,9 +1,41 @@
 # Evolution simulation
 
-A shared Flask/Socket.IO world with herbivores, carnivores, crocodiles, food,
-inherited traits, and a river. The browser UI is in Czech. `info.txt` is the
-original 2025 design; the current rules are described here and configured in
-`server.py`.
+A real-time, browser-based evolution simulation: a shared Flask/Socket.IO world
+with herbivores, carnivores, crocodiles, food, inherited traits, and a river.
+Creatures move around a 1000×1000 world, eat, reproduce, and evolve traits like
+speed, vision range, and vision angle across generations. The river cuts through
+the map and affects movement and vision. The browser UI is in Czech. `info.txt`
+is the original 2025 design; the current rules are described here and configured
+in `server.py`.
+
+## How it works
+
+```
+Browser (index.html + simulation.js)
+    │  Socket.IO
+    └─── Flask-SocketIO (server.py)
+             │
+             └─── Simulation loop (one tick every 100 ms, snapshots at 5 Hz)
+                      ├─── Creature movement, energy, aging
+                      ├─── Food spawning
+                      ├─── Reproduction + mutation
+                      └─── Predation (carnivores, crocodiles)
+```
+
+| File | Purpose |
+| --- | --- |
+| `server.py` | Flask-SocketIO server: full simulation logic and world state |
+| `wsgi.py` | Entry point of the hosted service |
+| `static/simulation.js` | Browser rendering: canvas drawing, Socket.IO client |
+| `templates/index.html` | UI: canvas, stats panel, creature lists, history |
+| `static/styles.css` | Styles |
+| `requirements.txt` | Python dependencies |
+| `tests/` | Python and client tests, local UI and performance previews |
+| `scripts/` | Headless benchmark and live-world observer |
+| `docs/` | Recorded measurements and screenshots |
+
+Tech stack: Python 3 with Flask (web server), Flask-SocketIO (real-time
+communication), and HTML5 Canvas (creature and world rendering).
 
 ## Run
 
@@ -16,6 +48,67 @@ Open http://localhost:5000. The first connection starts the world. Further
 connections join the same world; Restart resets it for every connected browser.
 Use a single server process: the world is stored in memory. The server explicitly
 uses native threads, so eventlet is not required.
+
+## World and species
+
+### Map
+
+- **Size:** 1000 × 1000 pixels.
+- **River:** a 90 px wide sine-wave band across the map. Non-crocodiles move and
+  see at half effectiveness in water and cross straight to the opposite bank.
+- **Food:** 160 plants at the start, at most 550. About 70% of new plants grow
+  close to the river banks.
+
+### Species
+
+| Species | Key traits |
+| --- | --- |
+| **Herbivore** (`herb`) | Eats plants only; reproduces frequently; mutation source for the other species |
+| **Carnivore** (`carn`) | Eats adult herbivores and old carnivores; 1.1× speed and vision bonus; slower reproduction |
+| **Crocodile** (`croc`) | River-tied apex predator; eats adult herbivores and carnivores and old crocodiles; hunts up to 30 px from water; 1.5× slower on land |
+
+### Lifecycle
+
+| Stage | Begins | Notes |
+| --- | --- | --- |
+| **Child** | at birth | Normal speed; cannot reproduce; is never prey |
+| **Adult** | after 5 s (crocodiles 10 s) | 1.5× speed; can reproduce; can be hunted |
+| **Old** | after the adult phase | 0.5× speed; old herbivores cannot reproduce; dies of old age |
+
+Phase lengths, fasting limits and energy accounting are listed in
+[Coexistence model](#coexistence-model). Movement, speed, vision, and direction
+changes all cost energy every tick.
+
+### Genetics and mutation
+
+Traits are inherited from the parents with random mutation:
+
+| Trait | Inheritance | Notes |
+| --- | --- | --- |
+| **Speed** | Average of parents ±10% | Initial range 2.2–4.4, capped at 25 |
+| **Vision range** | See below | Energy cost scales with range and angle; capped at 100 px |
+| **Vision angle** | Same as vision range | 90° default, limited to 30–150° |
+| **Direction change** | Average of parents ±5% | 0.1–0.3 probability per tick |
+| **Species** | Herbivore offspring: 2.5% carnivore, 1.5% crocodile | Predator pairs always have offspring of their own species |
+
+**Vision inheritance:** parents without vision have a 10% chance of a child with
+vision (25–40 px); one parent with vision passes on its own values ±10%; two
+parents with vision pass on their average ±10%.
+
+**Litter size:** 1 child 50%, 2 children 30%, 3 children 15%, 4 children 5%;
+predators have at most 2.
+
+## User interface
+
+- **Canvas:** live world render with creatures, food, and river.
+- **Stats panel** (right column): time, live counts for herbivores, carnivores,
+  crocodiles and food, average vision and speed.
+- **Creature lists:** one scrollable table per species with persistent IDs, age,
+  speed, and vision.
+- **History:** one row every 15 seconds, newest at the top; columns: time, counts
+  of the three species, number of creatures with vision, average vision range and
+  angle.
+- **Restart button:** resets the world to its initial state for everyone.
 
 ## Verification
 
@@ -251,3 +344,20 @@ python tests/serve_performance_preview.py --snapshot live-snapshot.json --baseli
 Open `http://127.0.0.1:5059/?mode=baseline`, then `?mode=optimized`. Each local
 fixture displays its measurements after 30 seconds. Keep the window visible for
 a meaningful frame-rate comparison. The fixture never changes the live world.
+
+## Recent Activity
+
+<!-- AUTO-GENERATED: START -->
+*This part is automatically updated by the night AI task*
+
+**Last update:** 2026-05-15T23:06:55Z — no new changes
+
+**Last commits:**
+- `26bec77` Keep crocodiles tied to the river (2026-04-25)
+- `55680db` Predator nerf + rescue herd (2026-04-25)
+- `159e172` Crocs swim to water; lighter croc adult colour; croc list back to 225px (2026-04-25)
+- `5776b32` River, crocodiles, water mechanics, 4-way balance tune (2026-04-25)
+- `26e91d5` MAX_SPEED 15 → 25 per user (2026-04-25)
+
+**Project status:** Active — git remote: https://github.com/trueshpen/simulation
+<!-- AUTO-GENERATED: END -->
