@@ -1,3 +1,5 @@
+Historical design (2025). See README.md and server.py for current rules.
+
 Evoluční Simulace - Pravidla a Mechaniky
 
 KÓD A PRAVIDLA PROGRAMOVÁNÍ:
@@ -87,4 +89,4 @@ POHYB:
   * Dospělí: 1.5x
   * Staří: 0.5x
 
-Poslední aktualizace: 11.6.2025 
+Poslední aktualizace: 11.6.2025

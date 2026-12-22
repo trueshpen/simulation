@@ -1,0 +1,103 @@
+{
+  "description": "Summary of observed benchmark output for seeds 0-9; no animals were added after initialization.",
+  "date": "2026-11-13",
+  "python": "3.13",
+  "seconds_per_seed": 1800,
+  "command": "python scripts/benchmark_simulation.py --seeds 0 1 2 3 4 5 6 7 8 9 --seconds 1800 --sample-interval 600 --workers 3",
+  "total_extinctions": 0,
+  "herb_breeding_losses": 0,
+  "results": [
+    {
+      "seed": 0,
+      "min_herb": 10,
+      "min_fertile_herb": 7,
+      "peak_population": 95,
+      "final_population": {
+        "herb": 22
+      }
+    },
+    {
+      "seed": 1,
+      "min_herb": 6,
+      "min_fertile_herb": 5,
+      "peak_population": 105,
+      "final_population": {
+        "herb": 9
+      }
+    },
+    {
+      "seed": 2,
+      "min_herb": 10,
+      "min_fertile_herb": 7,
+      "peak_population": 119,
+      "final_population": {
+        "herb": 25
+      }
+    },
+    {
+      "seed": 3,
+      "min_herb": 5,
+      "min_fertile_herb": 4,
+      "peak_population": 112,
+      "final_population": {
+        "herb": 40,
+        "carn": 1
+      }
+    },
+    {
+      "seed": 4,
+      "min_herb": 13,
+      "min_fertile_herb": 8,
+      "peak_population": 99,
+      "final_population": {
+        "herb": 17
+      }
+    },
+    {
+      "seed": 5,
+      "min_herb": 6,
+      "min_fertile_herb": 5,
+      "peak_population": 82,
+      "final_population": {
+        "herb": 19
+      }
+    },
+    {
+      "seed": 6,
+      "min_herb": 6,
+      "min_fertile_herb": 5,
+      "peak_population": 102,
+      "final_population": {
+        "herb": 10
+      }
+    },
+    {
+      "seed": 7,
+      "min_herb": 7,
+      "min_fertile_herb": 6,
+      "peak_population": 95,
+      "final_population": {
+        "herb": 21
+      }
+    },
+    {
+      "seed": 8,
+      "min_herb": 7,
+      "min_fertile_herb": 5,
+      "peak_population": 107,
+      "final_population": {
+        "herb": 20
+      }
+    },
+    {
+      "seed": 9,
+      "min_herb": 4,
+      "min_fertile_herb": 4,
+      "peak_population": 99,
+      "final_population": {
+        "herb": 31
+      }
+    }
+  ],
+  "model": "Historical herbivore-focused balance, before the coexistence changes."
+}

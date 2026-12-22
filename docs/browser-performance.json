@@ -1,0 +1,24 @@
+{
+  "baseline": {
+    "mode": "baseline",
+    "seconds": 30.556599999964238,
+    "population": 330,
+    "drawsPerSecond": 8.606978525107762,
+    "drawMsP95": 6,
+    "removedRows": 17160,
+    "addedRows": 17490,
+    "longTasks": 40
+  },
+  "optimized": {
+    "mode": "optimized",
+    "seconds": 30.00430000001192,
+    "population": 330,
+    "drawsPerSecond": 1.1664994684090646,
+    "drawMsP95": 16.099999964237213,
+    "removedRows": 14,
+    "addedRows": 344,
+    "longTasks": 6
+  },
+  "animation_measurement_valid": false,
+  "note": "Opera window was minimized; animation frame counts are throttled and do not measure foreground FPS. Row mutation counts remain useful."
+}

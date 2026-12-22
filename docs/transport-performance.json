@@ -1,0 +1,13 @@
+{
+  "seed": 17,
+  "simulation_seconds": 300,
+  "biology_exactly_equal": true,
+  "population": 307,
+  "baseline_snapshot_bytes": 95385,
+  "optimized_snapshot_bytes": 62822,
+  "baseline_json_bytes_per_second": 953850,
+  "optimized_json_bytes_per_second": 314110,
+  "bandwidth_reduction_percent": 67.07,
+  "baseline_snapshot_encode_ms": 4.035,
+  "optimized_snapshot_encode_ms": 9.773
+}
