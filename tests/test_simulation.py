@@ -611,25 +611,26 @@ class VisitorTests(unittest.TestCase):
         self.assertAlmostEqual(sim.sim_elapsed(), 10)
 
     def test_visitor_who_leaves_while_connecting_is_not_counted(self):
-        # Another connection creates the namespace, so that the new one can be found.
         a = self.connect()
-        manager = sim.socketio.server.manager
-        known = dict(manager.get_participants('/', None))
+        connected = sim.socketio.server.manager.rooms['/'][None]
+        known = set(connected)
         with sim._state_lock:  # the simulation is in the middle of a tick
-            connecting = threading.Thread(target=self.connect)
+            connecting = threading.Thread(target=self.connect, daemon=True)
             connecting.start()
-            new = {}
-            while not new:
-                new = {sid: eio for sid, eio in list(manager.get_participants('/', None)) if sid not in known}
+            for _ in range(500):
                 time.sleep(.01)
+                if len(connected) > len(known):
+                    break
             time.sleep(.1)
-            (sid, eio_sid), = new.items()
-            sim.socketio.server._handle_eio_disconnect(eio_sid, 'transport close')
-        connecting.join()
+            sid, = set(connected) - known
+            sim.socketio.server._handle_eio_disconnect(connected[sid], 'transport close')
+        connecting.join(5)
+        self.assertIn(sid, sim._visitors)
+        self.run_world(1)
         self.assertNotIn(sid, sim._visitors)
         self.assertEqual(len(sim._visitors), 1)
-        a.disconnect()
-        self.assertEqual(sim._visitors, set())
+        ran = self.run_world(1000, {1: a.disconnect})
+        self.assertAlmostEqual(ran, 1 + sim.EMPTY_GRACE)
 
     def test_every_page_can_follow_the_plants(self):
         pages = {}
@@ -718,7 +719,7 @@ server.socketio.run(server.app, host='127.0.0.1', port={port}, allow_unsafe_werk
                 visitor = simple_websocket.Client(f'ws://127.0.0.1:{port}/socket.io/?EIO=4&transport=websocket')
                 break
             except ConnectionRefusedError:
-                time.sleep(.1)
+                time.sleep(.2)
         visitor.receive(timeout=5)
         visitor.send('40')  # joins, but never answers a ping
         while 'simulation_state' not in (visitor.receive(timeout=5) or 'simulation_state'):

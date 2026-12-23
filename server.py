@@ -142,7 +142,7 @@ _next_creature_id = 0
 _next_food_id = 0
 _state_lock = threading.RLock()
 _simulation_task = None  # the only simulation thread; None while nobody watches
-_visitors = set()  # Socket.IO session IDs of the connected pages
+_visitors = set()  # Socket.IO session IDs of pages that got the complete state
 # Plants (by ID) as every connected page has them. None: no page can build on
 # the previous broadcast, so the next one carries every plant.
 _sent_food = None
@@ -902,6 +902,19 @@ def broadcast_state():
     _events.clear()
 
 
+def is_connected(sid):
+    """Whether a page is still there; includes the ping timeout.
+
+    Handling 'disconnect' instead is not enough: if a page leaves while it
+    connects, that event can come before 'connect' ends, or not at all, and
+    the page would keep the world running forever.
+    """
+    try:
+        return socketio.server.get_environ(sid) is not None
+    except KeyError:  # the last page is leaving right now
+        return False
+
+
 def update_simulation():
     """Run the world while somebody watches; handle_connect starts it again.
 
@@ -915,6 +928,7 @@ def update_simulation():
     while True:
         started = time.monotonic()
         with _state_lock:
+            _visitors.difference_update([sid for sid in _visitors if not is_connected(sid)])
             if _visitors:
                 last_watched = started
             elif started - last_watched >= EMPTY_GRACE:
@@ -983,10 +997,6 @@ def handle_connect():
     global simulation_running, _simulation_task
     logger.info('Client connected')
     with _state_lock:
-        # A page can leave while its connect still waits for the lock. Its
-        # disconnect is then over already and nothing would remove it again.
-        if not socketio.server.manager.is_connected(request.sid, '/'):
-            return
         if _simulation_id == 0:
             initialize_simulation()
             simulation_running = True
@@ -997,13 +1007,6 @@ def handle_connect():
         _visitors.add(request.sid)
         if _simulation_task is None:
             _simulation_task = socketio.start_background_task(update_simulation)
-
-
-@socketio.on('disconnect')
-def handle_disconnect(*_reason):
-    """Also called for pages that stop answering pings (after 45 s or so)."""
-    with _state_lock:
-        _visitors.discard(request.sid)
 
 
 @socketio.on('init_simulation')
