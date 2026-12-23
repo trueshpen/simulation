@@ -361,16 +361,9 @@ a meaningful frame-rate comparison. The fixture never changes the live world.
 ## Recent Activity
 
 <!-- AUTO-GENERATED: START -->
-*This part is automatically updated by the night AI task*
+*Auto-maintained by the nightly README agent. This block is refreshed only when new commits land in the repo.*
 
-**Last update:** 2026-05-15T23:06:55Z — no new changes
-
-**Last commits:**
-- `26bec77` Keep crocodiles tied to the river (2026-04-25)
-- `55680db` Predator nerf + rescue herd (2026-04-25)
-- `159e172` Crocs swim to water; lighter croc adult colour; croc list back to 225px (2026-04-25)
-- `5776b32` River, crocodiles, water mechanics, 4-way balance tune (2026-04-25)
-- `26e91d5` MAX_SPEED 15 → 25 per user (2026-04-25)
+**Last reflected change:** 2026-12-23T02:07:36Z
 
 **Project status:** Active — git remote: https://github.com/trueshpen/simulation
 <!-- AUTO-GENERATED: END -->
