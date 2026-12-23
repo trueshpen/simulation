@@ -1,4 +1,5 @@
-const socket = io();
+// The world runs only while somebody watches, and a hidden tab does not count.
+const socket = io({ autoConnect: !document.hidden });
 const canvas = document.getElementById('simulationCanvas');
 const ctx = canvas.getContext('2d');
 
@@ -384,7 +385,15 @@ function syncExtinction() {
     }
 }
 
+// Plants never move: a page gets them all on connect, then only the changes.
+function currentFood(data) {
+    if (data.food) return data.food;
+    const removed = new Set(data.foodRemoved);
+    return state.food.filter(f => !removed.has(f.id)).concat(data.foodAdded);
+}
+
 socket.on('simulation_state', function (data) {
+    data.food = currentFood(data);
     const now = performance.now();
     const restarted = state.simulationId !== data.simulationId;
     if (restarted) {
@@ -435,21 +444,24 @@ socket.on('connect_error', (err) => {
     console.error('Connection error:', err);
 });
 
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+        if (animationFrame !== null) cancelAnimationFrame(animationFrame);
+        animationFrame = null;
+        socket.disconnect();
+    } else {
+        motionFrom.clear();
+        updateStats();
+        renderCreatureList();
+        scheduleDraw();
+        socket.connect();
+    }
+});
+
 window.addEventListener('load', () => {
     resizeCanvas();
     draw();
     window.addEventListener('resize', () => { resizeCanvas(); draw(); });
     document.getElementById('restartButton').addEventListener('click', requestRestart);
     document.getElementById('extinctionRestartButton').addEventListener('click', requestRestart);
-    document.addEventListener('visibilitychange', () => {
-        if (document.hidden) {
-            if (animationFrame !== null) cancelAnimationFrame(animationFrame);
-            animationFrame = null;
-        } else {
-            motionFrom.clear();
-            updateStats();
-            renderCreatureList();
-            scheduleDraw();
-        }
-    });
 });

@@ -4,7 +4,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { test } = require('node:test');
 
-function client(reduceMotion = false) {
+function client(reduceMotion = false, hidden = false) {
     const handlers = {};
     const elements = new Map();
     const windowEvents = {};
@@ -15,7 +15,13 @@ function client(reduceMotion = false) {
     let now = 10;
     let nextFrame = 1;
     const emitted = [];
-    const connection = { connected: true, on: (name, fn) => { handlers[name] = fn; }, emit: (...args) => emitted.push(args) };
+    const connection = {
+        connected: true,
+        on: (name, fn) => { handlers[name] = fn; },
+        emit: (...args) => emitted.push(args),
+        connect() { this.connected = true; },
+        disconnect() { this.connected = false; },
+    };
     const makeElement = () => ({
         html: '', textContent: '', children: [], writes: 0,
         get innerHTML() { return this.html + this.children.map(c => `<tr>${c.innerHTML}</tr>`).join(''); },
@@ -48,9 +54,9 @@ function client(reduceMotion = false) {
     const canvas = makeElement();
     elements.set('simulationCanvas', canvas);
     const context = vm.createContext({
-        io: () => connection,
+        io: ({ autoConnect }) => { connection.connected = autoConnect; return connection; },
         document: {
-            hidden: false,
+            hidden,
             addEventListener: (name, fn) => { documentEvents[name] = fn; },
             getElementById(id) {
                 if (!elements.has(id)) elements.set(id, makeElement());
@@ -270,4 +276,35 @@ test('hidden tabs stop drawing and resume from the latest snapshot', () => {
     ui.visible(true);
     ui.frame(1000);
     assert.equal(ui.arcs.at(-1)[0], 40);
+});
+
+test('a hidden tab leaves the world and comes back when it is visible', () => {
+    const ui = client();
+    assert.equal(ui.connection.connected, true);
+    ui.receive(snapshot(1, [0, 15]));
+    ui.visible(false);
+    assert.equal(ui.connection.connected, false);
+    ui.visible(true);
+    assert.equal(ui.connection.connected, true);
+    ui.receive(snapshot(1, [0, 15, 30]));
+    assert.equal(ui.log.children.length, 3);
+    const background = client(false, true);
+    assert.equal(background.connection.connected, false);
+    background.visible(true);
+    assert.equal(background.connection.connected, true);
+});
+
+test('plants follow the changes until the next complete list', () => {
+    const ui = client();
+    const plants = () => { ui.arcs.length = 0; ui.frame(10); return ui.arcs.filter(a => a[2] === 3).map(a => a[0]); };
+    const { food, ...changes } = snapshot(1, [1]);
+    ui.receive({ ...snapshot(1, [0]), food: [{ id: 1, x: 100, y: 1 }, { id: 2, x: 200, y: 1 }, { id: 3, x: 300, y: 1 }] });
+    assert.deepEqual(plants(), [100, 200, 300]);
+    ui.receive({ ...changes, foodAdded: [{ id: 4, x: 400, y: 1 }], foodRemoved: [2] });
+    assert.deepEqual(plants(), [100, 300, 400]);
+    ui.receive({ ...changes, foodAdded: [], foodRemoved: [] });
+    assert.deepEqual(plants(), [100, 300, 400]);
+    ui.receive({ ...snapshot(2, [0]), food: [{ id: 1, x: 500, y: 1 }] });
+    assert.deepEqual(plants(), [500]);
+    assert.equal(ui.elements.get('stat-food').textContent, 1);
 });

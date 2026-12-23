@@ -4,9 +4,8 @@ A real-time, browser-based evolution simulation: a shared Flask/Socket.IO world
 with herbivores, carnivores, crocodiles, food, inherited traits, and a river.
 Creatures move around a 1000×1000 world, eat, reproduce, and evolve traits like
 speed, vision range, and vision angle across generations. The river cuts through
-the map and affects movement and vision. The browser UI is in Czech. `info.txt`
-is the original 2025 design; the current rules are described here and configured
-in `server.py`.
+the map and affects movement and vision. The browser UI is in Czech. The rules
+are described here and configured in `server.py`.
 
 ## How it works
 
@@ -46,6 +45,7 @@ python server.py
 
 Open http://localhost:5000. The first connection starts the world. Further
 connections join the same world; Restart resets it for every connected browser.
+The world stands still while [nobody watches](#nobody-watches).
 Use a single server process: the world is stored in memory. The server explicitly
 uses native threads, so eventlet is not required.
 
@@ -147,10 +147,10 @@ continued reproducing beyond the first ten minutes in every run.
 | 2 | 60 minutes | 208 | 40 | 42 |
 
 Full observations: [hour-long runs](docs/coexistence-results.jsonl) and
-[holdout runs](docs/coexistence-holdout-results.jsonl). There are 36 backend tests
-and 7 client tests. The extinction dialog, drying landscape and successful
-restart were also checked in a real browser. These results are finite seeded
-experiments, not a guarantee of perpetual coexistence.
+[holdout runs](docs/coexistence-holdout-results.jsonl). The extinction dialog,
+drying landscape and successful restart were also checked in a real browser.
+These results are finite seeded experiments, not a guarantee of perpetual
+coexistence.
 
 To inspect the extinction UI locally:
 
@@ -231,7 +231,7 @@ restart creates a new one.
 Any visitor may restart the shared world, but only once per 60 seconds for all
 visitors together (`RESTART_COOLDOWN`). An earlier request is refused and the
 Restart button counts down the remaining seconds. An extinct world can always be
-restarted. Visitors cannot pause or resume the world.
+restarted. Visitors have no pause button.
 
 The browser displays a native modal dialog with the elapsed lifetime and a restart
 button. Independently of the frozen model, the canvas turns to sand over 24
@@ -249,6 +249,22 @@ Movement, aging, feeding, reproduction, statistics and display time use fixed
 moving them. A slow server slows the whole model rather than starving animals on
 wall-clock time.
 
+### Nobody watches
+
+The world runs only while at least one page is connected. 30 seconds after the
+last one has left (`EMPTY_GRACE`), so that a page reload does not matter, the
+simulation thread ends and the server computes nothing. The next visitor starts
+it again and the world continues exactly where it stopped: it counts its own
+ticks, so time without visitors does not age or starve anybody. After a restart
+of the service nothing is computed until the first visitor.
+
+A page in a hidden browser tab does not count: it disconnects and connects again
+when it becomes visible. A page that vanishes without saying goodbye (lost
+network, sleeping computer) is dropped when it stops answering the Socket.IO
+pings, after about 45 seconds.
+
+### Loop and searches
+
 One lock serializes ticks, restarts, snapshots and broadcasts. Connecting never
 resets the world or consumes other clients' history. The client uses a world ID
 to reset after shared restarts and deduplicates reconnect history. Both sides
@@ -262,10 +278,6 @@ Food and creature searches use spatial indexes. Creature cells are updated after
 movement and predation; equivalence tests compare indexed and full-list searches
 using the same random seed. Reproduction counts are shared within a tick rather
 than repeatedly scanning the whole population for each possible pair.
-
-Changes in this checkout do not automatically update a separately hosted site.
-Deploy the Python, template and static files together, restart the server process,
-and reload the browser to use the new model and extinction UI.
 
 ## Deployment
 
@@ -290,7 +302,10 @@ browser tabs so they use the matching client and server versions.
 
 The model still advances ten 0.1-second ticks per second. Regular network
 snapshots are sent every second tick (5 Hz); extinction, connect and restart
-responses are immediate. Coordinates are rounded to 0.01 pixels only in outgoing
+responses are immediate. Plants never move, so a page gets all of them only on
+connect and in a new world; other snapshots carry just the changes (`foodAdded`,
+`foodRemoved`). After a failed broadcast the next one is complete again.
+Coordinates are rounded to 0.01 pixels only in outgoing
 snapshots. Internal energy, traits, movement and random decisions retain their
 full precision. Every server process also has a unique world-ID prefix, so a
 service restart cannot accidentally reuse a browser's previous history ID.
@@ -305,7 +320,9 @@ interpolation. Extinction and restart still update the dialog and lists at once.
 A comparison of the same seeded population cut estimated JSON traffic by about
 67%, from roughly 0.95 MB/s to 0.31 MB/s. The complete internal world and random
 state were identical after 300 simulated seconds. See
-[transport measurements](docs/transport-performance.json).
+[transport measurements](docs/transport-performance.json). In December 2026
+it fell by another 30%, from about 280 to 198 KiB/s (six seeded worlds, simulated
+minutes 5 to 10), by leaving out values no page reads and plants that did not change.
 
 The browser replay with 330 creatures reduced removed table rows from 17,160
 to 14 over 30 seconds. The browser window was minimized during the animation
@@ -335,9 +352,7 @@ restart or disconnect: 9,043 snapshots covered 904.2 simulated seconds, from
 186 / 37 / 41. The maximum gap between updates was 159.41 ms. Raw records:
 [production observation](docs/live-observation-20261114.jsonl).
 The optimization was deployed only after this observation completed; it changes
-rendering/serialization, not ecology. Current validation: 45 Python tests and
-12 client tests pass, including immediate extinction broadcasts and world-ID
-uniqueness across server processes.
+rendering/serialization, not ecology.
 
 After deployment, a separate 60-second observation confirmed 5.02 updates/s,
 no disconnections, and 59.9 seconds of simulation progress. All species were
