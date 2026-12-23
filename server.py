@@ -64,7 +64,7 @@ ATTACK_RADIUS = 18
 REPRODUCTION_RADIUS = 50
 
 # Initial spawn: cluster creatures near map center so they can find
-# each other to reproduce before dying. info.txt doesn't pin this down.
+# each other to reproduce before dying.
 INITIAL_CLUSTER_RADIUS = 190
 
 # Species
@@ -135,11 +135,17 @@ simulation_running = False
 TICK_SECONDS = 0.1
 SNAPSHOT_INTERVAL_TICKS = 2  # 5 Hz transport; the model remains at 10 Hz.
 MAX_FAILED_TICKS = 50  # 5 s of consecutive errors: the world is beyond repair.
+EMPTY_GRACE = 30  # seconds the world keeps running after the last visitor left
 _simulation_tick = 0
 _simulation_id = 0
 _next_creature_id = 0
+_next_food_id = 0
 _state_lock = threading.RLock()
-_simulation_task = None
+_simulation_task = None  # the only simulation thread; None while nobody watches
+_visitors = set()  # Socket.IO session IDs of pages that got the complete state
+# Plants (by ID) as every connected page has them. None: no page can build on
+# the previous broadcast, so the next one carries every plant.
+_sent_food = None
 RESTART_COOLDOWN = 60  # seconds between visitors' restarts of a living world
 _last_restart = None
 _deaths = Counter()
@@ -194,6 +200,7 @@ def normalize_angle(a):
 
 
 def spawn_food():
+    global _next_food_id
     if len(foods) >= MAX_FOOD or random.random() >= FOOD_SPAWN_RATE:
         return
     # 70% bias toward riverbank (more grass near water), 30% anywhere on land.
@@ -207,7 +214,8 @@ def spawn_food():
         else:
             y = random.uniform(0, MAP_SIZE)
         if 0 <= y <= MAP_SIZE and not is_water(x, y):
-            foods.append({'x': x, 'y': y})
+            _next_food_id += 1
+            foods.append({'id': _next_food_id, 'x': x, 'y': y})
             return
 
 
@@ -297,7 +305,6 @@ class Creature:
         self.last_food = sim_elapsed()
         self.is_adult = False
         self.is_old = False
-        self.adult_time = None
         self.old_time = None
         self.creation_time = sim_elapsed()
         self.alive = True
@@ -669,37 +676,11 @@ class Creature:
                     return True
         return False
 
-    def repro_status(self, other, now, population_counts=None):
-        """Return None if reproduction is possible, otherwise a reason code."""
-        if self is other or not self.alive or not other.alive:
-            return 'invalid_partner'
-        if not self.is_adult or not other.is_adult:
-            return 'child'
-        if self.species != other.species:
-            return 'different_species'
-        # Old herbivores can't reproduce; old carns and crocs can.
-        if not self.can_mate() or not other.can_mate():
-            return 'old_age'
-        cooldown = REPRODUCTION_COOLDOWN_PRED if self.is_predator else REPRODUCTION_COOLDOWN_HERB
-        if now - self.last_reproduction + 1e-9 < cooldown or \
-           now - other.last_reproduction + 1e-9 < cooldown:
-            return 'cooldown'
-        cost = REPRODUCTION_COST_PRED if self.is_predator else REPRODUCTION_COST_HERB
-        if self.energy < cost + REPRODUCTION_RESERVE or other.energy < cost + REPRODUCTION_RESERVE:
-            return 'low_energy'
-        if self.is_predator:
-            if population_counts is None:
-                population_counts = Counter(c.species for c in creatures if c.alive)
-            prey_count = population_counts[SPECIES_HERB]
-            predator_count = population_counts[self.species]
-            if prey_count < PREY_PER_BREEDING_PREDATOR * predator_count:
-                return 'scarce_prey'
-        if math.hypot(self.x - other.x, self.y - other.y) > REPRODUCTION_RADIUS:
-            return 'distance'
-        return None
-
     def can_reproduce_with(self, other, now, population_counts=None):
-        return self.repro_status(other, now, population_counts) is None
+        return (self is not other and self.species == other.species
+                and self.ready_to_mate(now, population_counts)
+                and other.ready_to_mate(now, population_counts)
+                and math.hypot(self.x - other.x, self.y - other.y) <= REPRODUCTION_RADIUS)
 
     def reproduce(self, other, population_counts=None):
         now = sim_elapsed()
@@ -763,7 +744,7 @@ class Creature:
         # Child species:
         #  - both same predator → that predator
         #  - both herbivore → mutation roll (carn or croc or stay herb)
-        #  - mixed species can't reproduce (filtered by repro_status)
+        #  - mixed species can't reproduce (filtered by can_reproduce_with)
         if self.species == other.species and self.species != SPECIES_HERB:
             child_species = self.species
         else:
@@ -789,8 +770,8 @@ class Creature:
 def initialize_simulation():
     """Reset the world. Live callers must hold _state_lock."""
     global creatures, foods, _events, _last_stats_time
-    global _next_creature_id, _simulation_tick, _simulation_id
-    global simulation_extinct
+    global _next_creature_id, _next_food_id, _simulation_tick, _simulation_id
+    global simulation_extinct, _sent_food
     _events = []
     _history.clear()
     _deaths.clear()
@@ -799,6 +780,8 @@ def initialize_simulation():
     simulation_extinct = False
     _last_stats_time = 0.0
     _next_creature_id = 0
+    _next_food_id = 0
+    _sent_food = None
     _simulation_tick = 0
     _simulation_id += 1
     cx, cy = MAP_SIZE / 2, MAP_SIZE / 2
@@ -839,7 +822,6 @@ def step_simulation():
             continue
         if not c.is_adult and now - c.creation_time >= c.maturation_time():
             c.is_adult = True
-            c.adult_time = now
         reached_old_age = (now - c.creation_time >= c.maturation_time() + ADULT_DURATION[c.species]
                            or (not c.is_predator and c.reproduction_count >= HERB_LITTER_LIMIT))
         if c.is_adult and not c.is_old and reached_old_age:
@@ -900,17 +882,59 @@ def step_simulation():
 
 
 def broadcast_state():
-    """Broadcast atomically with mutations and consume only broadcast events."""
-    socketio.emit('simulation_state', current_state())
+    """Broadcast atomically with mutations and consume only broadcast events.
+
+    Plants never move, so pages that already have them get only the changes.
+    """
+    global _sent_food
+    state = current_state()
+    food = {f['id']: f for f in state['food']}
+    # Until this broadcast is out, assume it fails: the next one is then complete.
+    previous, _sent_food = _sent_food, None
+    if previous is not None:
+        del state['food']
+        state['foodAdded'] = [f for food_id, f in food.items() if food_id not in previous]
+        state['foodRemoved'] = [food_id for food_id in previous if food_id not in food]
+    if _visitors:
+        # Only pages that have the complete state from handle_connect.
+        socketio.emit('simulation_state', state, to=list(_visitors))
+    _sent_food = food
     _events.clear()
 
 
+def is_connected(sid):
+    """Whether a page is still there; includes the ping timeout.
+
+    Handling 'disconnect' instead is not enough: if a page leaves while it
+    connects, that event can come before 'connect' ends, or not at all, and
+    the page would keep the world running forever.
+    """
+    try:
+        return socketio.server.get_environ(sid) is not None
+    except KeyError:  # the last page is leaving right now
+        return False
+
+
 def update_simulation():
-    logger.info('Simulation thread started')
+    """Run the world while somebody watches; handle_connect starts it again.
+
+    The world has its own clock (ticks), so time without visitors does not
+    exist for it: it continues exactly where it stopped.
+    """
+    global _simulation_task
+    logger.info('World %d runs from %s s', _simulation_id, sim_elapsed())
     failures = 0
+    last_watched = time.monotonic()
     while True:
         started = time.monotonic()
         with _state_lock:
+            _visitors.difference_update([sid for sid in _visitors if not is_connected(sid)])
+            if _visitors:
+                last_watched = started
+            elif started - last_watched >= EMPTY_GRACE:
+                logger.info('Nobody watches, world %d stops at %s s', _simulation_id, sim_elapsed())
+                _simulation_task = None
+                return
             if simulation_running:
                 # This is the only simulation thread: an error must not end it,
                 # or the world would stay frozen until the process restarts.
@@ -952,7 +976,6 @@ def index():
 
 
 def current_state(include_history=False):
-    now = sim_elapsed()
     return {
         'simulationId': f'{_process_id}:{_simulation_id}',
         'extinct': simulation_extinct,
@@ -961,12 +984,10 @@ def current_state(include_history=False):
             'x': round(c.x, 2), 'y': round(c.y, 2), 'direction': round(c.direction, 4),
             'species': c.species,
             'vision': round(c.effective_vision_range(), 2), 'visionAngle': round(c.vision_angle, 4),
-            'speed': round(c.effective_speed(), 3), 'directionChange': round(c.direction_change, 4),
-            'age': round(now - c.creation_time, 2), 'isAdult': c.is_adult, 'isOld': c.is_old,
-            'energy': round(c.energy, 2),
+            'speed': round(c.effective_speed(), 3), 'isAdult': c.is_adult, 'isOld': c.is_old,
         } for c in creatures],
-        'food': [{'x': round(food['x'], 2), 'y': round(food['y'], 2)} for food in foods],
-        'simulationTime': now,
+        'food': [{'id': food['id'], 'x': round(food['x'], 2), 'y': round(food['y'], 2)} for food in foods],
+        'simulationTime': sim_elapsed(),
         'events': list(_history if include_history else _events),
     }
 
@@ -979,7 +1000,11 @@ def handle_connect():
         if _simulation_id == 0:
             initialize_simulation()
             simulation_running = True
-        socketio.emit('simulation_state', current_state(include_history=True), to=request.sid)
+        state = current_state(include_history=True)
+        if _sent_food is not None:
+            state['food'] = list(_sent_food.values())  # the next broadcast builds on these
+        socketio.emit('simulation_state', state, to=request.sid)
+        _visitors.add(request.sid)
         if _simulation_task is None:
             _simulation_task = socketio.start_background_task(update_simulation)
 

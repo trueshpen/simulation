@@ -45,7 +45,7 @@ def fixture():
     script = '''
 const fixture = SNAPSHOT;
 const handlers = {};
-window.io = () => ({ connected: true, on: (name, fn) => { handlers[name] = fn; }, emit() {} });
+window.io = () => ({ connected: true, on: (name, fn) => { handlers[name] = fn; }, emit() {}, connect() {}, disconnect() {} });
 window.addEventListener('load', () => {
     let ticks = 0;
     handlers.connect();

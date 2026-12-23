@@ -1,10 +1,15 @@
 import math
 import random
 from pathlib import Path
+import socket
 import subprocess
 import sys
+import threading
+import time
 import unittest
 from unittest.mock import patch
+
+import simple_websocket
 
 import server as sim
 
@@ -21,7 +26,6 @@ class SimulationTests(unittest.TestCase):
     def creature(self, species=sim.SPECIES_HERB, x=100, y=100, **traits):
         c = sim.Creature(x, y, species=species, **traits)
         c.is_adult = True
-        c.adult_time = sim.sim_elapsed()
         c.last_food = 0
         sim.creatures.append(c)
         return c
@@ -225,7 +229,7 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(sim._deaths['energy'], 0)
 
     def test_snapshot_does_not_drain_events_or_alias_food(self):
-        sim.foods = [{'x': 1, 'y': 2}]
+        sim.foods = [{'id': 1, 'x': 1, 'y': 2}]
         first = sim.current_state()
         second = sim.current_state()
         self.assertEqual(first['events'], second['events'])
@@ -284,11 +288,11 @@ class SimulationTests(unittest.TestCase):
 
     def test_predator_reproduction_requires_prey(self):
         a, b = self.creature(sim.SPECIES_CARN), self.creature(sim.SPECIES_CARN)
-        self.assertEqual(a.repro_status(b, sim.sim_elapsed()), 'scarce_prey')
+        self.assertFalse(a.can_reproduce_with(b, sim.sim_elapsed()))
         self.assertEqual(a._scan_mate(sim.creatures), (None, float('inf')))
         for _ in range(12):
             self.creature(x=900, y=900)
-        self.assertIsNone(a.repro_status(b, sim.sim_elapsed()))
+        self.assertTrue(a.can_reproduce_with(b, sim.sim_elapsed()))
 
     def test_paused_loop_does_not_age_creatures(self):
         self.creature()
@@ -300,7 +304,7 @@ class SimulationTests(unittest.TestCase):
 
     def test_wire_rounding_does_not_change_world_or_random_state(self):
         c = self.creature(x=123.456789, y=234.567891)
-        sim.foods = [{'x': 22.123456, 'y': 44.654321}]
+        sim.foods = [{'id': 1, 'x': 22.123456, 'y': 44.654321}]
         before = (c.__dict__.copy(), sim.foods[0].copy(), random.getstate())
         for _ in range(10):
             wire = sim.current_state()
@@ -374,6 +378,7 @@ class SimulationTests(unittest.TestCase):
 
 class ConnectionTests(unittest.TestCase):
     def setUp(self):
+        sim._visitors.clear()
         sim._simulation_id = 0
         sim._simulation_task = None
         sim._last_restart = None
@@ -481,6 +486,245 @@ class ConnectionTests(unittest.TestCase):
             cwd=Path(__file__).resolve().parents[1], text=True,
         ).strip()
         self.assertNotEqual(sim.current_state()['simulationId'], other_id)
+
+
+class TimeUp(Exception):
+    pass
+
+
+class VisitorTests(unittest.TestCase):
+    """The real simulation loop with real connections, on a fake wall clock."""
+
+    def setUp(self):
+        self.now = 1000.0
+        self.reset()
+        self.threads = 0
+        for target, name, replacement in ((sim.time, 'monotonic', lambda: self.now),
+                                          (sim.socketio, 'start_background_task', self.start_thread)):
+            patcher = patch.object(target, name, replacement)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def reset(self):
+        random.seed(5)
+        sim._visitors.clear()
+        sim._simulation_id = 0
+        sim._simulation_task = None
+        sim._last_restart = None
+        sim.simulation_running = False
+
+    def start_thread(self, target):
+        self.assertIs(target, sim.update_simulation)
+        self.threads += 1
+        return object()
+
+    def connect(self):
+        client = sim.socketio.test_client(sim.app)
+        self.addCleanup(lambda: client.is_connected() and client.disconnect())
+        return client
+
+    def run_world(self, seconds, actions=None):
+        """Run the simulation thread until it ends by itself, or for this long.
+
+        actions maps seconds from now to what the visitors do then.
+        """
+        start = self.now
+        actions = sorted((actions or {}).items())
+
+        def sleep(delay):
+            self.now += delay
+            while actions and self.now - start >= actions[0][0] - 1e-6:
+                actions.pop(0)[1]()
+            if self.now - start >= seconds - 1e-6:
+                raise TimeUp
+
+        self.assertIsNotNone(sim._simulation_task)
+        with patch.object(sim.socketio, 'sleep', sleep):
+            try:
+                sim.update_simulation()
+            except TimeUp:
+                pass
+        return self.now - start
+
+    @staticmethod
+    def world():
+        return ([vars(c).copy() for c in sim.creatures], [f.copy() for f in sim.foods], random.getstate(),
+                sim._simulation_tick, sim._deaths.copy(), sim._births.copy(), list(sim._history))
+
+    def test_a_year_without_visitors_leaves_no_trace_in_the_world(self):
+        self.connect()
+        self.run_world(75)
+        uninterrupted = self.world()
+
+        self.reset()
+        a = self.connect()
+        ran = self.run_world(1000, {25: a.disconnect})
+        self.assertAlmostEqual(ran, 25 + sim.EMPTY_GRACE)
+        self.assertIsNone(sim._simulation_task)
+        stopped = self.world()
+        # Children, adults and old animals: every kind of clock is running.
+        self.assertEqual({(c.is_adult, c.is_old) for c in sim.creatures}, {(False, False), (True, False), (True, True)})
+        self.now += 365 * 24 * 3600
+        b = self.connect()
+        self.assertEqual(stopped, self.world())
+        state = b.get_received()[0]['args'][0]
+        self.assertEqual(state['simulationTime'], 25 + sim.EMPTY_GRACE)
+        self.assertEqual(state['events'], stopped[-1])
+        self.run_world(75 - (25 + sim.EMPTY_GRACE))
+        self.assertEqual(uninterrupted, self.world())
+
+    def test_visitor_returning_in_time_does_not_stop_the_world(self):
+        a = self.connect()
+        self.run_world(50, {5: a.disconnect, 5 + sim.EMPTY_GRACE - 1: self.connect})
+        self.assertAlmostEqual(sim.sim_elapsed(), 50)
+        self.assertEqual(self.threads, 1)
+
+    def test_world_runs_until_the_last_visitor_leaves(self):
+        a, b, c = self.connect(), self.connect(), self.connect()
+        ran = self.run_world(1000, {1: a.disconnect, 2: c.disconnect, 40: b.disconnect})
+        self.assertAlmostEqual(ran, 40 + sim.EMPTY_GRACE)
+        self.assertEqual(self.threads, 1)
+        self.connect()
+        self.connect()
+        self.assertEqual(self.threads, 2)
+
+    def test_nothing_is_computed_before_the_first_visitor(self):
+        self.assertEqual(sim.app.test_client().get('/').status_code, 200)
+        self.assertEqual((self.threads, sim._simulation_id), (0, 0))
+
+    def test_restart_and_extinction_work_after_a_pause(self):
+        a = self.connect()
+        self.run_world(1000, {5: a.disconnect})
+        a = self.connect()
+        a.emit('init_simulation')
+        self.assertEqual(a.get_received()[-1]['args'][0]['simulationTime'], 0)
+        self.run_world(10)
+        self.assertAlmostEqual(sim.sim_elapsed(), 10)
+        for c in sim.creatures:
+            c.die('energy')
+        ran = self.run_world(1000, {50: a.disconnect})
+        self.assertAlmostEqual(ran, 50 + sim.EMPTY_GRACE)
+        b = self.connect()
+        self.assertTrue(b.get_received()[0]['args'][0]['extinct'])
+        b.emit('init_simulation')
+        self.run_world(10)
+        self.assertAlmostEqual(sim.sim_elapsed(), 10)
+
+    def test_visitor_who_leaves_while_connecting_is_not_counted(self):
+        a = self.connect()
+        connected = sim.socketio.server.manager.rooms['/'][None]
+        known = set(connected)
+        with sim._state_lock:  # the simulation is in the middle of a tick
+            connecting = threading.Thread(target=self.connect, daemon=True)
+            connecting.start()
+            for _ in range(500):
+                time.sleep(.01)
+                if len(connected) > len(known):
+                    break
+            time.sleep(.1)
+            sid, = set(connected) - known
+            sim.socketio.server._handle_eio_disconnect(connected[sid], 'transport close')
+        connecting.join(5)
+        self.assertIn(sid, sim._visitors)
+        self.run_world(1)
+        self.assertNotIn(sid, sim._visitors)
+        self.assertEqual(len(sim._visitors), 1)
+        ran = self.run_world(1000, {1: a.disconnect})
+        self.assertAlmostEqual(ran, 1 + sim.EMPTY_GRACE)
+
+    def test_every_page_can_follow_the_plants(self):
+        pages = {}
+
+        def follow(client):
+            """Keep the plants the way static/simulation.js does."""
+            for message in client.get_received():
+                state = message['args'][0]
+                if 'food' in state:
+                    pages[client] = {f['id']: f for f in state['food']}
+                else:
+                    for food_id in state['foodRemoved']:
+                        del pages[client][food_id]
+                    for f in state['foodAdded']:
+                        self.assertFalse(f['id'] in pages[client])
+                        pages[client][f['id']] = f
+                    sizes.append(len(state['foodAdded']) + len(state['foodRemoved']))
+
+        def check():
+            for client in clients:
+                follow(client)
+                self.assertEqual(list(pages[client].values()), sim.current_state()['food'])
+
+        def failing(*args, **kwargs):
+            raise RuntimeError('boom')
+
+        def fail_once():
+            with patch.object(sim.socketio, 'emit', failing), self.assertLogs(sim.logger, 'ERROR'):
+                for _ in range(2):
+                    sim.step_simulation()
+                try:
+                    sim.broadcast_state()
+                except RuntimeError:
+                    sim.logger.exception('Error sending state')
+
+        sizes = []
+        clients = [self.connect()]
+        late = {round(t, 1): lambda: clients.append(self.connect()) for t in (3.1, 7.2, 20.3, 31.5)}
+        self.run_world(40, late)
+        check()
+        self.run_world(1, {.5: fail_once})
+        check()
+        self.assertGreater(len(sizes), 500)
+        self.assertLess(sum(sizes) / len(sizes), 5)
+        clients[1].emit('init_simulation')
+        check()
+        self.run_world(20)
+        check()
+
+    def test_snapshot_carries_only_what_the_page_reads(self):
+        a = self.connect()
+        self.run_world(1)
+        first, *_, last = [m['args'][0] for m in a.get_received()]
+        self.assertEqual(set(last['creatures'][0]), {
+            'id', 'x', 'y', 'direction', 'species', 'vision', 'visionAngle', 'speed', 'isAdult', 'isOld'})
+        self.assertIn('food', first)
+        self.assertNotIn('food', last)
+
+
+class VanishedVisitorTests(unittest.TestCase):
+    def test_world_stops_when_a_silent_visitor_misses_the_pings(self):
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0))
+            port = s.getsockname()[1]
+        code = f"""
+import server
+server.EMPTY_GRACE = .5
+server.socketio.server.eio.ping_interval = server.socketio.server.eio.ping_timeout = .5
+server.socketio.run(server.app, host='127.0.0.1', port={port}, allow_unsafe_werkzeug=True)
+"""
+        process = subprocess.Popen([sys.executable, '-c', code], cwd=Path(__file__).resolve().parents[1],
+                                   stderr=subprocess.PIPE, text=True)
+        self.addCleanup(process.stderr.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        stopped = threading.Event()
+
+        def read():
+            for line in process.stderr:
+                if 'Nobody watches' in line:
+                    stopped.set()
+
+        threading.Thread(target=read, daemon=True).start()
+        for attempt in range(100):
+            try:
+                visitor = simple_websocket.Client(f'ws://127.0.0.1:{port}/socket.io/?EIO=4&transport=websocket')
+                break
+            except ConnectionRefusedError:
+                time.sleep(.2)
+        visitor.receive(timeout=5)
+        visitor.send('40')  # joins, but never answers a ping
+        while 'simulation_state' not in (visitor.receive(timeout=5) or 'simulation_state'):
+            pass
+        self.assertTrue(stopped.wait(20))
 
 
 if __name__ == '__main__':
